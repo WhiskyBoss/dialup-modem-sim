@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>撥號數據機交握模擬 · Dial-up Modem Sim</title>
+<style>
+:root{--bg:#0d1117;--card:#161d27;--ink:#e6edf3;--mut:#93a5b8;--acc:#f0b429;--grn:#3fb950;--bad:#f85149;--line:#2a3646}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:22px 16px 6px;max-width:980px;margin:auto}h1{margin:0;font-size:1.5rem}h1 span{color:var(--acc)}
+.sub{color:var(--mut);margin:.35em 0 0}main{max-width:980px;margin:auto;padding:12px 16px 28px;display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}h2{margin:0 0 10px;font-size:1.05rem}
+label{display:block;font-size:.88rem;color:var(--mut);margin:10px 0 4px}
+input,select{width:100%;background:#090d12;color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:10px;font:inherit}
+#term{background:#05080b;border:1px solid var(--line);border-radius:10px;padding:12px;height:280px;overflow:auto;
+ font-family:ui-monospace,monospace;font-size:.86rem;color:#7ee787;white-space:pre-wrap;word-break:break-all}
+#term .sys{color:var(--acc)}#term .err{color:var(--bad)}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+button{background:var(--acc);color:#1a1206;border:0;border-radius:9px;padding:10px 14px;font:inherit;font-weight:700;cursor:pointer}
+button.ghost{background:#243040;color:var(--ink)}button:active{transform:translateY(1px)}
+canvas{width:100%;height:auto;background:#090d12;border:1px solid var(--line);border-radius:10px;display:block}
+.keypad{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;max-width:340px}
+.keypad button{background:#243040;color:var(--ink);padding:14px 0;font-size:1.05rem}
+.keypad small{display:block;font-weight:400;color:var(--mut);font-size:.68rem}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.stat{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:10px}
+.stat div{background:#090d12;border:1px solid var(--line);border-radius:10px;padding:9px}.stat b{display:block;color:var(--grn)}
+.mono{font-family:ui-monospace,monospace;font-size:.8rem;word-break:break-all;white-space:pre-wrap}
+footer{max-width:980px;margin:auto;padding:0 16px 30px;color:var(--mut);font-size:.82rem}
+@media(min-width:760px){.cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}}
+</style>
+</head>
+<body>
+<header>
+<h1>撥號數據機交握模擬 <span>Dial-up Modem Sim</span></h1>
+<p class="sub">Hayes AT 指令終端機、DTMF 雙音撥號、FSK／QAM 調變解調，以及用 WebAudio 合成的完整交握聲（撥號音 → DTMF → 回鈴 → 2100 Hz 應答音 → 載波訓練 → CONNECT）。</p>
+</header>
+<main>
+<section class="card">
+<h2>1 · 終端機（試試 AT、ATDT5551234、ATH、ATZ、ATE0、ATV0、ATS0=2、AT&amp;V）</h2>
+<div id="term" aria-live="polite"></div>
+<label for="cmd">AT 指令（Enter 送出；連線中輸入 +++ 回到指令模式）</label>
+<input id="cmd" value="ATDT5551234" autocomplete="off" spellcheck="false">
+<div class="row">
+<div><label for="proto">協定</label>
+<select id="proto">
+<option value="v21">V.21 · 300 bps · FSK</option>
+<option value="v22bis">V.22bis · 2400 bps · 16-QAM</option>
+<option value="v32bis" selected>V.32bis · 14400 bps · 16-QAM</option>
+<option value="v34">V.34 · 33600 bps · QAM</option>
+<option value="v90">V.90 · 56000 bps · PCM</option>
+</select></div>
+<div><label for="noise">線路雜訊（QAM 演示 SNR dB）<span id="noiseVal">24</span></label>
+<input id="noise" type="range" min="0" max="40" value="24"></div>
+</div>
+<div class="btns">
+<button id="sendBtn" type="button">送出指令</button>
+<button id="soundBtn" type="button" class="ghost">播放交握聲</button>
+<button id="hangBtn" type="button" class="ghost">ATH 掛斷</button>
+</div>
+<div class="stat">
+<div>狀態<b id="stState">指令模式</b></div><div>結果碼<b id="stResult">—</b></div>
+<div>連線速率<b id="stRate">—</b></div><div>Echo / Verbose<b id="stMode">E1 / V1</b></div>
+</div>
+</section>
+
+<div class="cols">
+<section class="card"><h2>2 · DTMF 鍵盤（雙音頻率）</h2>
+<div class="keypad" id="keypad"></div>
+<p class="sub" id="dtmfInfo">點按按鍵播放並以 Goertzel 演算法偵測還原。</p></section>
+<section class="card"><h2>3 · 交握波形與星座圖</h2>
+<canvas id="wave" width="640" height="170"></canvas>
+<canvas id="constel" width="320" height="320" style="margin-top:10px"></canvas>
+<p class="sub">上：合成交握訊號波形。下：16-QAM 星座（雜訊越高、點雲越散，解調錯誤率上升）。</p></section>
+</div>
+
+<section class="card"><h2>4 · 調變解調演示（FSK + QAM 往返）</h2>
+<label for="payload">要傳送的文字</label>
+<input id="payload" value="HELLO MODEM">
+<div class="btns"><button id="modBtn" type="button">調變 → 加雜訊 → 解調</button></div>
+<div class="mono" id="modOut">尚未執行。</div>
+</section>
+
+<section class="card"><h2>交握流程</h2>
+<div class="mono" id="hsOut">—</div>
+</section>
+</main>
+<footer>免責聲明：本頁為非營利教育用途之互動模擬。交握聲為依公開頻率（撥號音 350+440 Hz、DTMF、回鈴 440+480 Hz、應答音 2100 Hz 等）合成之近似重現，V.34／V.90 訓練序列經大幅簡化，不代表任何廠商實作。</footer>
+<script>
+'use strict';
+/* ---------- DTMF (ITU Q.23) ---------- */
+var DTMF_ROWS=[697,770,852,941],DTMF_COLS=[1209,1336,1477,1633];
+var DTMF_KEYS=[['1','2','3','A'],['4','5','6','B'],['7','8','9','C'],['*','0','#','D']];
+var DTMF={};
+DTMF_KEYS.forEach(function(row,r){row.forEach(function(k,c){DTMF[k]=[DTMF_ROWS[r],DTMF_COLS[c]];});});
+function dtmfFreqs(key){var f=DTMF[String(key).toUpperCase()];if(!f)throw new Error('未知 DTMF 按鍵 '+key);return f.slice();}
+function synthTone(freqs,durSec,sampleRate,amp){
+  sampleRate=sampleRate||8000;var n=Math.round(durSec*sampleRate),out=new Float32Array(n);
+  for(var i=0;i<n;i++){var t=i/sampleRate,s=0,env=Math.min(1,i/(0.005*sampleRate),(n-i)/(0.005*sampleRate));
+    for(var k=0;k<freqs.length;k++)s+=Math.sin(2*Math.PI*freqs[k]*t);
+    out[i]=(amp||0.32)*env*s/Math.max(1,freqs.length)* (freqs.length>1?1.4:1);}
+  return out;
+}
+function synthDTMF(digits,sampleRate){
+  sampleRate=sampleRate||8000;var parts=[],total=0;
+  String(digits).split('').forEach(function(ch){
+    if(ch===','||ch===' '){var p=new Float32Array(Math.round(0.25*sampleRate));parts.push(p);total+=p.length;return;}
+    var tone=synthTone(dtmfFreqs(ch),0.12,sampleRate),gap=new Float32Array(Math.round(0.06*sampleRate));
+    parts.push(tone,gap);total+=tone.length+gap.length;});
+  var out=new Float32Array(total),off=0;
+  parts.forEach(function(p){out.set(p,off);off+=p.length;});
+  return out;
+}
+function goertzel(samples,freq,sampleRate){
+  var w=2*Math.PI*freq/sampleRate,cw=Math.cos(w),coeff=2*cw,s0=0,s1=0,s2=0;
+  for(var i=0;i<samples.length;i++){s0=samples[i]+coeff*s1-s2;s2=s1;s1=s0;}
+  return Math.sqrt(Math.max(0,s1*s1+s2*s2-coeff*s1*s2))/samples.length;
+}
+function detectDTMF(samples,sampleRate){
+  sampleRate=sampleRate||8000;
+  var rows=DTMF_ROWS.map(function(f){return goertzel(samples,f,sampleRate);});
+  var cols=DTMF_COLS.map(function(f){return goertzel(samples,f,sampleRate);});
+  var r=rows.indexOf(Math.max.apply(null,rows)),c=cols.indexOf(Math.max.apply(null,cols));
+  return {key:DTMF_KEYS[r][c],rowFreq:DTMF_ROWS[r],colFreq:DTMF_COLS[c],rowMag:rows[r],colMag:cols[c]};
+}
+/* ---------- FSK (Bell 103 originate: mark 1270 / space 1070) ---------- */
+var FSK={originate:{mark:1270,space:1070},answer:{mark:2225,space:2025}};
+function textToBits(text){var bits=[];for(var i=0;i<text.length;i++){var c=text.charCodeAt(i)&0xFF;
+  for(var b=7;b>=0;b--)bits.push((c>>b)&1);}return bits;}
+function bitsToText(bits){var s='';for(var i=0;i+8<=bits.length;i+=8){var c=0;
+  for(var b=0;b<8;b++)c=(c<<1)|bits[i+b];s+=String.fromCharCode(c);}return s;}
+function fskModulate(bits,opts){
+  opts=opts||{};var sr=opts.sampleRate||8000,baud=opts.baud||300,
+      f=FSK[opts.mode||'originate'],per=Math.round(sr/baud),out=new Float32Array(bits.length*per),phase=0;
+  for(var i=0;i<bits.length;i++){var freq=bits[i]?f.mark:f.space;
+    for(var j=0;j<per;j++){phase+=2*Math.PI*freq/sr;out[i*per+j]=0.5*Math.sin(phase);}}
+  return out;
+}
+function fskDemodulate(samples,opts){
+  opts=opts||{};var sr=opts.sampleRate||8000,baud=opts.baud||300,
+      f=FSK[opts.mode||'originate'],per=Math.round(sr/baud),bits=[];
+  for(var i=0;i+per<=samples.length;i+=per){
+    var seg=samples.slice(i,i+per);
+    bits.push(goertzel(seg,f.mark,sr)>goertzel(seg,f.space,sr)?1:0);}
+  return bits;
+}
+/* ---------- 16-QAM ---------- */
+function qamConstellation(){
+  var pts=[],levels=[-3,-1,1,3],norm=Math.sqrt(10);
+  for(var q=0;q<4;q++)for(var i=0;i<4;i++)pts.push({i:levels[i]/norm,q:levels[q]/norm,symbol:q*4+i});
+  return pts;
+}
+function bitsToSymbols(bits){var syms=[];for(var i=0;i+4<=bits.length;i+=4)
+  syms.push((bits[i]<<3)|(bits[i+1]<<2)|(bits[i+2]<<1)|bits[i+3]);return syms;}
+function symbolsToBits(syms){var bits=[];syms.forEach(function(s){
+  for(var b=3;b>=0;b--)bits.push((s>>b)&1);});return bits;}
+function seededRng(seed){var s=seed>>>0||1;return function(){s=(s*1664525+1013904223)>>>0;return s/4294967296;};}
+function gauss(rng){var u=Math.max(1e-12,rng()),v=rng();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v);}
+function qamTransmit(symbols,snrDb,seed){
+  var pts=qamConstellation(),rng=seededRng(seed==null?7:seed);
+  var sigma=Math.sqrt(1/(2*Math.pow(10,snrDb/10))); /* avg symbol power = 1 */
+  var received=symbols.map(function(s){return {i:pts[s].i+sigma*gauss(rng),q:pts[s].q+sigma*gauss(rng)};});
+  var decoded=received.map(function(r){var best=0,bd=1e9;
+    pts.forEach(function(p,idx){var d=(p.i-r.i)*(p.i-r.i)+(p.q-r.q)*(p.q-r.q);if(d<bd){bd=d;best=idx;}});
+    return best;});
+  var errors=decoded.filter(function(d,i){return d!==symbols[i];}).length;
+  return {received:received,decoded:decoded,symbolErrors:errors,
+    ser:symbols.length?errors/symbols.length:0};
+}
+/* ---------- Protocols & handshake ---------- */
+var PROTOCOLS={
+  v21:{name:'V.21',rate:300,modulation:'FSK'},
+  v22bis:{name:'V.22bis',rate:2400,modulation:'16-QAM'},
+  v32bis:{name:'V.32bis',rate:14400,modulation:'16-QAM'},
+  v34:{name:'V.34',rate:33600,modulation:'QAM'},
+  v90:{name:'V.90',rate:56000,modulation:'PCM/QAM'}};
+function handshakeSequence(number,protoKey){
+  var p=PROTOCOLS[protoKey]||PROTOCOLS.v32bis;
+  return [
+    {phase:'dial-tone',label:'撥號音 350+440 Hz',freqs:[350,440],dur:0.7},
+    {phase:'dtmf',label:'DTMF 撥號 '+number,digits:String(number),dur:0.18*String(number).length},
+    {phase:'ringback',label:'回鈴音 440+480 Hz',freqs:[440,480],dur:1.0},
+    {phase:'answer-tone',label:'應答音 2100 Hz（附相位反轉）',freqs:[2100],dur:0.8},
+    {phase:'carrier',label:p.name+' 載波建立（'+p.modulation+'）',freqs:[1800],dur:0.6},
+    {phase:'training',label:'等化器訓練／擾碼同步',freqs:[1650,1850],dur:0.9},
+    {phase:'connect',label:'CONNECT '+p.rate,freqs:[],dur:0.1}];
+}
+function synthHandshake(number,protoKey,sampleRate){
+  sampleRate=sampleRate||8000;
+  var seq=handshakeSequence(number,protoKey),parts=[],total=0,rng=seededRng(99);
+  seq.forEach(function(ev){
+    var seg;
+    if(ev.phase==='dtmf')seg=synthDTMF(ev.digits,sampleRate);
+    else if(ev.phase==='training'){
+      seg=new Float32Array(Math.round(ev.dur*sampleRate));
+      for(var i=0;i<seg.length;i++){var t=i/sampleRate;
+        seg[i]=0.28*Math.sin(2*Math.PI*(1400+700*Math.sin(2*Math.PI*3*t))*t)+0.08*(rng()*2-1);}
+    }else if(ev.freqs&&ev.freqs.length)seg=synthTone(ev.freqs,ev.dur,sampleRate);
+    else seg=new Float32Array(Math.round(ev.dur*sampleRate));
+    var gap=new Float32Array(Math.round(0.15*sampleRate));
+    parts.push(seg,gap);total+=seg.length+gap.length;});
+  var out=new Float32Array(total),off=0;
+  parts.forEach(function(p){out.set(p,off);off+=p.length;});
+  return {samples:out,events:seq,sampleRate:sampleRate};
+}
+/* ---------- Hayes AT modem ---------- */
+var RESULT_CODES={OK:0,CONNECT:1,RING:2,'NO CARRIER':3,ERROR:4,'NO DIALTONE':6,BUSY:7,'NO ANSWER':8};
+function createModem(opts){
+  opts=opts||{};
+  var m={echo:true,verbose:true,online:false,rate:0,number:'',proto:opts.proto||'v32bis',
+    registers:{S0:0,S7:50,S10:14},lastResult:'',history:[]};
+  function result(name,extra){
+    m.lastResult=name;
+    if(!m.verbose)return String(name==='CONNECT'?1:(RESULT_CODES[name]==null?4:RESULT_CODES[name]));
+    return extra?(name+' '+extra):name;
+  }
+  m.setProto=function(k){if(PROTOCOLS[k])m.proto=k;};
+  m.command=function(raw){
+    var line=String(raw||'').trim();
+    m.history.push(line);
+    if(m.online){
+      if(line==='+++'){m.online=false;return [result('OK')];}
+      return ['（線上資料已傳送 '+line.length+' bytes）'];
+    }
+    var up=line.toUpperCase().replace(/\s+/g,'');
+    if(up==='AT')return [result('OK')];
+    if(!up.startsWith('AT'))return [result('ERROR')];
+    var body=up.slice(2),out=[];
+    while(body.length){
+      var ch=body[0];
+      if(ch==='Z'){m.echo=true;m.verbose=true;m.online=false;m.rate=0;
+        m.registers={S0:0,S7:50,S10:14};body=body.slice(1);out.push(result('OK'));}
+      else if(ch==='H'){m.online=false;m.rate=0;body=body.replace(/^H0?/,'');out.push(result('OK'));}
+      else if(ch==='E'){m.echo=body[1]!=='0';body=body.slice(2);out.push(result('OK'));}
+      else if(ch==='V'){m.verbose=body[1]!=='0';body=body.slice(2);out.push(result('OK'));}
+      else if(ch==='X'||ch==='B'||ch==='L'||ch==='M'){body=body.replace(/^[XBLM]\d?/,'');out.push(result('OK'));}
+      else if(ch==='O'){if(m.rate>0){m.online=true;out.push(result('CONNECT',m.rate));}
+        else out.push(result('NO CARRIER'));body=body.slice(1);}
+      else if(ch==='S'){var sm=body.match(/^S(\d+)(?:=(\d+)|\?)/);
+        if(!sm){out.push(result('ERROR'));break;}
+        if(sm[2]!=null){m.registers['S'+sm[1]]=+sm[2];out.push(result('OK'));}
+        else out.push(String(m.registers['S'+sm[1]]==null?0:m.registers['S'+sm[1]]).padStart(3,'0'));
+        body=body.slice(sm[0].length);}
+      else if(ch==='&'){var am=body.match(/^&([FVKW])(\d?)/);
+        if(!am){out.push(result('ERROR'));break;}
+        if(am[1]==='F'){m.echo=true;m.verbose=true;}
+        if(am[1]==='V'){out.push('ACTIVE PROFILE: E'+(m.echo?1:0)+' V'+(m.verbose?1:0)+
+          ' S0='+m.registers.S0+' S7='+m.registers.S7+' PROTO='+(PROTOCOLS[m.proto].name));}
+        out.push(result('OK'));body=body.slice(am[0].length);}
+      else if(ch==='D'){var dm=body.match(/^D([TP]?)([0-9*#,\-]*)/);
+        var num=(dm[2]||'').replace(/[^0-9*#]/g,'');
+        if(!num){out.push(result('NO DIALTONE'));break;}
+        m.number=num;m.rate=PROTOCOLS[m.proto].rate;m.online=true;
+        out.push('DIALING '+(dm[1]==='P'?'PULSE':'TONE')+' '+num);
+        handshakeSequence(num,m.proto).forEach(function(e){out.push('… '+e.label);});
+        out.push(result('CONNECT',m.rate));
+        body=body.slice(dm[0].length);}
+      else if(ch==='A'){m.rate=PROTOCOLS[m.proto].rate;m.online=true;
+        out.push(result('CONNECT',m.rate));body=body.slice(1);}
+      else if(ch==='+'){var pm=body.match(/^\+[A-Z]+(=\S*)?/);
+        out.push(result('OK'));body=body.slice(pm?pm[0].length:1);}
+      else{out.push(result('ERROR'));break;}
+    }
+    return out.length?out:[result('OK')];
+  };
+  return m;
+}
+window.__app={DTMF:DTMF,DTMF_ROWS:DTMF_ROWS,DTMF_COLS:DTMF_COLS,dtmfFreqs:dtmfFreqs,
+  synthTone:synthTone,synthDTMF:synthDTMF,goertzel:goertzel,detectDTMF:detectDTMF,
+  FSK:FSK,textToBits:textToBits,bitsToText:bitsToText,fskModulate:fskModulate,fskDemodulate:fskDemodulate,
+  qamConstellation:qamConstellation,bitsToSymbols:bitsToSymbols,symbolsToBits:symbolsToBits,
+  qamTransmit:qamTransmit,PROTOCOLS:PROTOCOLS,handshakeSequence:handshakeSequence,
+  synthHandshake:synthHandshake,createModem:createModem,RESULT_CODES:RESULT_CODES};
+
+/* ---------- UI ---------- */
+var $=function(id){return document.getElementById(id);};
+var modem=createModem({proto:'v32bis'}),audioCtx=null;
+function print(text,cls){var t=$('term'),d=document.createElement('div');
+  if(cls)d.className=cls;d.textContent=text;t.appendChild(d);t.scrollTop=t.scrollHeight;}
+function refresh(){
+  $('stState').textContent=modem.online?'線上（資料模式）':'指令模式';
+  $('stResult').textContent=modem.lastResult||'—';
+  $('stRate').textContent=modem.rate?modem.rate+' bps':'—';
+  $('stMode').textContent='E'+(modem.echo?1:0)+' / V'+(modem.verbose?1:0);
+  $('noiseVal').textContent=$('noise').value;
+}
+function playSamples(samples,sampleRate){
+  try{
+    var AC=window.AudioContext||window.webkitAudioContext;if(!AC)return false;
+    audioCtx=audioCtx||new AC();
+    var buf=audioCtx.createBuffer(1,samples.length,sampleRate||8000);
+    buf.getChannelData(0).set(samples);
+    var src=audioCtx.createBufferSource();src.buffer=buf;src.connect(audioCtx.destination);src.start();
+    return true;
+  }catch(e){return false;}
+}
+function drawWave(samples){
+  var cv=$('wave');if(!cv||!cv.getContext)return;var ctx=cv.getContext('2d');if(!ctx)return;
+  var W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);ctx.strokeStyle='#3fb950';ctx.beginPath();
+  var step=Math.max(1,Math.floor(samples.length/W));
+  for(var x=0;x<W;x++){var v=samples[x*step]||0,y=H/2-v*H*0.45;
+    if(x===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);}
+  ctx.stroke();
+}
+function drawConstellation(received){
+  var cv=$('constel');if(!cv||!cv.getContext)return;var ctx=cv.getContext('2d');if(!ctx)return;
+  var W=cv.width,c=W/2,scale=W*0.36;ctx.clearRect(0,0,W,W);
+  ctx.strokeStyle='#2a3646';ctx.beginPath();ctx.moveTo(c,0);ctx.lineTo(c,W);ctx.moveTo(0,c);ctx.lineTo(W,c);ctx.stroke();
+  qamConstellation().forEach(function(p){ctx.fillStyle='#f0b429';
+    ctx.beginPath();ctx.arc(c+p.i*scale,c-p.q*scale,4,0,7);ctx.fill();});
+  ctx.fillStyle='rgba(63,185,80,.75)';
+  (received||[]).forEach(function(r){ctx.fillRect(c+r.i*scale-1.5,c-r.q*scale-1.5,3,3);});
+}
+function showHandshake(){
+  var num=modem.number||'5551234';
+  $('hsOut').textContent=handshakeSequence(num,$('proto').value)
+    .map(function(e,i){return (i+1)+'. '+e.label+'（'+e.dur.toFixed(2)+'s）';}).join('\n');
+}
+function send(){
+  var line=$('cmd').value;modem.setProto($('proto').value);
+  if(modem.echo||modem.online)print(line);
+  var res=modem.command(line);
+  res.forEach(function(r){print(r,/ERROR|NO /.test(r)?'err':'sys');});
+  refresh();showHandshake();
+  if(/CONNECT/.test(res.join(' '))){
+    var hs=synthHandshake(modem.number||'5551234',$('proto').value,8000);
+    drawWave(hs.samples);
+  }
+}
+$('sendBtn').addEventListener('click',send);
+$('cmd').addEventListener('keydown',function(e){if(e.key==='Enter')send();});
+$('hangBtn').addEventListener('click',function(){$('cmd').value='ATH';send();});
+$('proto').addEventListener('change',function(){modem.setProto($('proto').value);showHandshake();});
+$('noise').addEventListener('input',refresh);
+$('soundBtn').addEventListener('click',function(){
+  var hs=synthHandshake(modem.number||'5551234',$('proto').value,8000);
+  drawWave(hs.samples);showHandshake();
+  print(playSamples(hs.samples,8000)?'♪ 播放交握聲…':'（此環境無 WebAudio，僅顯示波形）','sys');
+});
+/* DTMF keypad */
+DTMF_KEYS.forEach(function(row){row.forEach(function(k){
+  var b=document.createElement('button');b.type='button';
+  b.innerHTML=k+'<small>'+DTMF[k][0]+'+'+DTMF[k][1]+' Hz</small>';
+  b.addEventListener('click',function(){
+    var s=synthDTMF(k,8000);playSamples(s,8000);drawWave(s);
+    var det=detectDTMF(s.slice(0,960),8000);
+    $('dtmfInfo').textContent='按鍵 '+k+'：'+DTMF[k][0]+' + '+DTMF[k][1]+
+      ' Hz；Goertzel 偵測還原為「'+det.key+'」';
+  });
+  $('keypad').appendChild(b);
+});});
+$('modBtn').addEventListener('click',function(){
+  var text=$('payload').value||'HELLO',bits=textToBits(text);
+  var fskBits=fskDemodulate(fskModulate(bits),{});
+  var syms=bitsToSymbols(bits),snr=+$('noise').value;
+  var tx=qamTransmit(syms,snr,7);
+  var qamText=bitsToText(symbolsToBits(tx.decoded));
+  drawConstellation(tx.received);
+  $('modOut').textContent=
+    '原文：'+text+'\nFSK (Bell 103, 1270/1070 Hz) 解調：'+bitsToText(fskBits)+
+    '（位元錯誤 '+fskBits.filter(function(b,i){return b!==bits[i];}).length+'/'+bits.length+'）\n'+
+    '16-QAM @ SNR '+snr+' dB 解調：'+qamText+'（符號錯誤 '+tx.symbolErrors+'/'+syms.length+
+    '，SER '+(tx.ser*100).toFixed(1)+'%）';
+});
+print('Hayes 相容數據機就緒。輸入 AT 後按 Enter。','sys');
+drawConstellation(qamTransmit(bitsToSymbols(textToBits('HELLO MODEM')),24,7).received);
+drawWave(synthHandshake('5551234','v32bis',8000).samples);
+showHandshake();refresh();
+</script>
+</body>
+</html>
